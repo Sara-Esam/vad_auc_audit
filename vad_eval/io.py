@@ -4,20 +4,20 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
+from .alignment import check_video_gt, split_flat_gt
 from .metrics import category_of
 
 
 def canonical_id(name):
     name = str(name).strip()
-    if name.endswith(".mp4"):
+    if name.endswith((".mp4", ".npy")):
         name = name[:-4]
     if name.endswith("_x264"):
         name = name[: -len("_x264")]
-    if name.endswith(".npy"):
-        name = name[:-4]
     return name
 
 
@@ -61,7 +61,19 @@ def flatten_gt(*dicts):
     return out
 
 
-def parse_annotation(annotation_path):
+class AnnotationEntry(NamedTuple):
+    id: str
+    count: int
+    is_normal: bool
+    intervals: list
+
+
+def parse_annotation_entries(annotation_path):
+    """
+    Read ``path frame_count [class] [start end]...`` lines, in file order.
+
+    A start of -1 marks an unused interval slot, as in the UCF-Crime annotations.
+    """
     entries = []
     with open(annotation_path) as fh:
         for line in fh:
@@ -69,8 +81,18 @@ def parse_annotation(annotation_path):
             if len(parts) < 2:
                 continue
             vid = canonical_id(parts[0].split("/")[-1])
-            entries.append((vid, int(parts[1])))
+            rest = parts[2:]
+            cls = rest.pop(0) if rest and not rest[0].lstrip("-").isdigit() else None
+            edges = [int(x) for x in rest]
+            intervals = [(s, e) for s, e in zip(edges[::2], edges[1::2]) if s >= 0]
+            entries.append(
+                AnnotationEntry(vid, int(parts[1]), is_normal_video(vid, cls), intervals)
+            )
     return entries
+
+
+def parse_annotation(annotation_path):
+    return [(e.id, e.count) for e in parse_annotation_entries(annotation_path)]
 
 
 def sort_by_ann_file(ann_path):
@@ -95,22 +117,9 @@ def ann_video_frame_counts(ann_path):
 
 
 def flat_gt_from_array(arr, annotation_path):
-    arr = np.asarray(arr, dtype=float).ravel()
     entries = parse_annotation(annotation_path)
-    snippet = None
-    for s in (16, 1):
-        if sum((c // s) * s for _, c in entries) == arr.size:
-            snippet = s
-            break
-    if snippet is None:
-        snippet = 1
-    out = {}
-    off = 0
-    for vid, cnt in entries:
-        L = (cnt // snippet) * snippet
-        out[vid] = arr[off : off + L]
-        off += L
-    return out
+    slices = split_flat_gt(arr, [c for _, c in entries])
+    return {vid: y for (vid, _), y in zip(entries, slices)}
 
 
 def load_test_gt(path, annotation_path=None):
@@ -139,6 +148,8 @@ def load_model_arrays(pred_path, gt_path=None, train_gt_path=None, annotation_pa
     if gt_path is None:
         gt_path = str(pred_path).replace("_pre_dict", "_gt_dict")
     test_gt = load_test_gt(gt_path, annotation_path)
+    if annotation_path is not None:
+        check_video_gt(test_gt, parse_annotation_entries(annotation_path))
     train_gt = {}
     if train_gt_path and Path(train_gt_path).is_file():
         train_gt = load_nested_dict(train_gt_path)

@@ -97,6 +97,21 @@ python scripts/evaluate_scene_conditioned.py \
   --out outputs/scene_conditioned
 ```
 
+### Ground-truth alignment check
+
+A flat GT array has no video boundaries, so they are recovered from the frame counts
+in the annotation file. The loaders accept arrays that store either whole 16-frame
+snippets or raw frame counts, and stop with `GTAlignmentError` when
+
+- the video lengths do not sum to the GT length,
+- a normal video contains anomalous frames, or
+- the labels disagree with the annotated intervals by more than 16 frames.
+
+Probe mode always runs the check. Score mode runs it when `--annotation` is given, so
+pass it to the scene-bias and scene-conditioned scripts as well.
+
+Tests: `pip install pytest && python -m pytest tests`
+
 See `annotations/FACTORS.md` for scene-factor definitions.
 
 ## License
