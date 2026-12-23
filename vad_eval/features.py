@@ -7,7 +7,13 @@ from pathlib import Path
 
 import numpy as np
 
-from .io import ann_video_frame_counts, canonical_id, sort_by_ann_file
+from .alignment import GTAlignmentError, check_video_gt, split_flat_gt
+from .io import (
+    ann_video_frame_counts,
+    canonical_id,
+    parse_annotation_entries,
+    sort_by_ann_file,
+)
 from .metrics import category_of, cosine_rows, downsample_gt
 
 
@@ -55,6 +61,11 @@ def load_probe_features(
     """
     Load per-video probe features aligned to a flat GT array ordered by ann_path.
 
+    GT is cut into videos before any feature is read, so a missing or skipped
+    feature file cannot shift the labels of the videos after it. Raises
+    GTAlignmentError if the GT does not match the annotation file. frame_level is
+    accepted for existing configs; the boundaries no longer depend on it.
+
     Returns
     -------
     feats : {canonical_id: (T, D)}
@@ -62,12 +73,22 @@ def load_probe_features(
     """
     feature_path = Path(feature_path)
     counts = ann_video_frame_counts(ann_path)
+    items = sort_by_ann_file(ann_path)
+    uncounted = [item for item in items if item not in counts]
+    if uncounted:
+        raise GTAlignmentError(
+            f"{ann_path} has no frame count for {len(uncounted)} videos (first: {uncounted[0]})"
+        )
+    slices = split_flat_gt(gt_array, [counts[item] for item in items], snippet_length)
+    check_video_gt(
+        {canonical_id(item): y for item, y in zip(items, slices)},
+        parse_annotation_entries(ann_path),
+        snippet=snippet_length,
+    )
     feats, gts = {}, {}
-    frame_count = 0
 
-    for item in sort_by_ann_file(ann_path):
+    for item, gt_slice in zip(items, slices):
         if video_allowlist is not None and item not in video_allowlist:
-            frame_count += counts[item]
             continue
 
         candidate = item.replace(".npy", file_suffix) if file_suffix else item
@@ -83,13 +104,6 @@ def load_probe_features(
             feat = _load_feature_file(str(fpath), multi_crop_reduce)
         except Exception:
             continue
-
-        T = len(feat)
-        video_frame_len = counts.get(
-            item, T if frame_level else T * snippet_length
-        )
-        gt_slice = np.asarray(gt_array[frame_count : frame_count + video_frame_len], dtype=float)
-        frame_count += video_frame_len
 
         cid = canonical_id(item)
         feats[cid] = feat
